@@ -120,6 +120,36 @@ spec:
                 required:
                 - name
                 type: object
+              resourceRefs:
+                description: |-
+                  ResourceRefs holds the IDs of the WX-ONE resources belonging to this cluster.
+                  The controller sets each field once after the resource has been created or adopted.
+                  The refs are the source of truth to re-adopt existing resources when the status
+                  is lost, e.g. after clusterctl move or a restore from backup.
+                properties:
+                  floatingIP:
+                    description: FloatingIP is the address of the floating IP used
+                      as control plane endpoint.
+                    type: string
+                  floatingIPID:
+                    description: FloatingIPID is the ID of the floating IP used as
+                      control plane endpoint.
+                    type: string
+                  networkID:
+                    description: NetworkID is the ID of the cluster network.
+                    type: string
+                  projectID:
+                    description: ProjectID is the ID of the WX-ONE project the cluster
+                      resources live in.
+                    type: string
+                  sshKeyID:
+                    description: SSHKeyID is the ID of the SSH key deployed to the
+                      cluster machines.
+                    type: string
+                  subnetID:
+                    description: SubnetID is the ID of the cluster subnet.
+                    type: string
+                type: object
               sshKey:
                 properties:
                   name:
@@ -337,6 +367,36 @@ spec:
                         required:
                         - name
                         type: object
+                      resourceRefs:
+                        description: |-
+                          ResourceRefs holds the IDs of the WX-ONE resources belonging to this cluster.
+                          The controller sets each field once after the resource has been created or adopted.
+                          The refs are the source of truth to re-adopt existing resources when the status
+                          is lost, e.g. after clusterctl move or a restore from backup.
+                        properties:
+                          floatingIP:
+                            description: FloatingIP is the address of the floating
+                              IP used as control plane endpoint.
+                            type: string
+                          floatingIPID:
+                            description: FloatingIPID is the ID of the floating IP
+                              used as control plane endpoint.
+                            type: string
+                          networkID:
+                            description: NetworkID is the ID of the cluster network.
+                            type: string
+                          projectID:
+                            description: ProjectID is the ID of the WX-ONE project
+                              the cluster resources live in.
+                            type: string
+                          sshKeyID:
+                            description: SSHKeyID is the ID of the SSH key deployed
+                              to the cluster machines.
+                            type: string
+                          subnetID:
+                            description: SubnetID is the ID of the cluster subnet.
+                            type: string
+                        type: object
                       sshKey:
                         properties:
                           name:
@@ -428,6 +488,12 @@ spec:
                 required:
                 - name
                 type: object
+              floatingIPAttachmentID:
+                description: |-
+                  FloatingIPAttachmentID is the ID of the floating IP attachment of a control plane machine.
+                  It is set once by the controller after the attachment has been created and is used to
+                  re-adopt the attachment when the status is lost, e.g. after clusterctl move.
+                type: string
               image:
                 properties:
                   name:
@@ -606,6 +672,12 @@ spec:
                         required:
                         - name
                         type: object
+                      floatingIPAttachmentID:
+                        description: |-
+                          FloatingIPAttachmentID is the ID of the floating IP attachment of a control plane machine.
+                          It is set once by the controller after the attachment has been created and is used to
+                          re-adopt the attachment when the status is lost, e.g. after clusterctl move.
+                        type: string
                       image:
                         properties:
                           name:
@@ -697,10 +769,18 @@ rules:
   - ""
   resources:
   - configmaps
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - ""
+  resources:
   - secrets
   verbs:
   - get
   - list
+  - patch
   - watch
 - apiGroups:
   - cluster.x-k8s.io
@@ -1244,7 +1324,7 @@ spec:
             configMapKeyRef:
               key: username
               name: cluster-api-provider-wxone-wxone-config
-        image: registry-1.docker.io/wzrdtales/cluster-api-provider-wxone:v1.0.4
+        image: registry-1.docker.io/wxone/cluster-api-provider-wxone:v1.0.5
         imagePullPolicy: IfNotPresent
         livenessProbe:
           httpGet:
