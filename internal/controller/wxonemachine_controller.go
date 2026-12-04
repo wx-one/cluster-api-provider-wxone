@@ -32,6 +32,7 @@ import (
 	"sigs.k8s.io/cluster-api/api/v1beta1"
 	"sigs.k8s.io/cluster-api/controllers/clustercache"
 	"sigs.k8s.io/cluster-api/util"
+	"sigs.k8s.io/cluster-api/util/annotations"
 	"sigs.k8s.io/cluster-api/util/patch"
 	"sigs.k8s.io/cluster-api/util/predicates"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -153,6 +154,12 @@ func (r *WXOneMachineReconciler) Reconcile(ctx context.Context, req ctrl.Request
 
 	log = log.WithValues("Cluster", klog.KObj(cluster))
 	ctx = ctrl.LoggerInto(ctx, log)
+
+	// Never act on paused clusters, neither create nor delete (e.g. during clusterctl move).
+	if annotations.IsPaused(cluster, wxOneMachine) {
+		log.Info("Reconciliation is paused for this object")
+		return ctrl.Result{}, nil
+	}
 
 	if cluster.Spec.InfrastructureRef == nil {
 		log.Info("Cluster infrastructureRef is not available yet")
@@ -283,6 +290,14 @@ func (r *WXOneMachineReconciler) reconcileNormal(ctx context.Context, cluster *c
 	}
 
 	controllerutil.AddFinalizer(wxOneMachine, infrav1.MachineFinalizer)
+
+	// Restore a lost status from spec.providerID / spec.floatingIPAttachmentID
+	// (e.g. after clusterctl move) and backfill the spec, before anything gets created.
+	if _, err := syncMachineResourceRefs(wxOneMachine); err != nil {
+		log.Error(err, "resource refs are inconsistent")
+		return ctrl.Result{}, err
+	}
+
 	log.Info("patch machine")
 	if err := patchHelper.Patch(ctx, wxOneMachine); err != nil {
 		log.Error(err, "failed to patch WxoneCluster")
@@ -373,7 +388,9 @@ func (r *WXOneMachineReconciler) reconcileNormal(ctx context.Context, cluster *c
 		}
 	}
 
-	if wxOneMachine.Status.Instance.ResourceID == "" && wxOneMachine.Status.Image.ResourceID != "" && wxOneMachine.Status.Flavor.ResourceID != "" {
+	// Only create an instance if this machine never had one: a set providerID always
+	// identifies an existing instance and must never lead to a second one.
+	if wxOneMachine.Spec.ProviderID == nil && wxOneMachine.Status.Instance.ResourceID == "" && wxOneMachine.Status.Image.ResourceID != "" && wxOneMachine.Status.Flavor.ResourceID != "" {
 		log.Info("fetch bootstrap data")
 		secret := &corev1.Secret{}
 		key := types.NamespacedName{Namespace: wxOneMachine.Namespace, Name: *machine.Spec.Bootstrap.DataSecretName}
@@ -433,7 +450,7 @@ func (r *WXOneMachineReconciler) reconcileNormal(ctx context.Context, cluster *c
 		log.Info("patched without errors")
 	}
 
-	if util.IsControlPlaneMachine(machine) && wxOneMachine.Status.Instance.ResourceID != "" && wxOneMachine.Status.FloatingIPAttachement.ResourceID == "" {
+	if util.IsControlPlaneMachine(machine) && wxOneMachine.Status.Instance.ResourceID != "" && wxOneMachine.Status.FloatingIPAttachement.ResourceID == "" && wxOneMachine.Spec.FloatingIPAttachmentID == "" {
 
 		vmsFP := []*FloatingGroupVmInput{
 			{
@@ -447,6 +464,7 @@ func (r *WXOneMachineReconciler) reconcileNormal(ctx context.Context, cluster *c
 			return ctrl.Result{}, err
 		}
 		wxOneMachine.Status.FloatingIPAttachement.ResourceID = floatingIPAttachement.CreateFloatingGroup.Msg[0].Id
+		wxOneMachine.Spec.FloatingIPAttachmentID = wxOneMachine.Status.FloatingIPAttachement.ResourceID
 
 		log.Info("patch machine")
 		if err := patchHelper.Patch(ctx, wxOneMachine); err != nil {
@@ -519,6 +537,13 @@ func (r *WXOneMachineReconciler) reconcileDelete(ctx context.Context, cluster *c
 		return ctrl.Result{}, err
 	}
 
+	// Restore a lost status from the spec so that the instance and the floating IP
+	// attachment are deleted and not leaked.
+	if _, err := syncMachineResourceRefs(wxOneMachine); err != nil {
+		log.Error(err, "resource refs are inconsistent")
+		return ctrl.Result{}, err
+	}
+
 	if _, ok := machine.Annotations[PreDrainHook]; ok {
 		log.Info("Lifecycle hook detected: Withdrawing ECMP route before drain")
 
@@ -539,6 +564,7 @@ func (r *WXOneMachineReconciler) reconcileDelete(ctx context.Context, cluster *c
 			}
 
 			wxOneMachine.Status.FloatingIPAttachement.ResourceID = ""
+			wxOneMachine.Spec.FloatingIPAttachmentID = ""
 			log.Info("patch machine")
 			if err := patchHelper.Patch(ctx, wxOneMachine); err != nil {
 				log.Error(err, "failed to patch WxoneMachine")
@@ -570,6 +596,7 @@ func (r *WXOneMachineReconciler) reconcileDelete(ctx context.Context, cluster *c
 		}
 
 		wxOneMachine.Status.FloatingIPAttachement.ResourceID = ""
+		wxOneMachine.Spec.FloatingIPAttachmentID = ""
 		log.Info("patch machine")
 		if err := patchHelper.Patch(ctx, wxOneMachine); err != nil {
 			log.Error(err, "failed to patch WxoneMachine")
@@ -588,6 +615,9 @@ func (r *WXOneMachineReconciler) reconcileDelete(ctx context.Context, cluster *c
 		}
 
 		wxOneMachine.Status.Instance.ResourceID = ""
+		// clear the providerID as well, otherwise the next reconcile would restore the
+		// already deleted instance from it and try to delete it again
+		wxOneMachine.Spec.ProviderID = nil
 		log.Info("patch machine")
 		if err := patchHelper.Patch(ctx, wxOneMachine); err != nil {
 			log.Error(err, "failed to patch WxoneMachine")

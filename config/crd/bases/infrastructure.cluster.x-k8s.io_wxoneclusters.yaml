@@ -97,6 +97,36 @@ spec:
                 required:
                 - name
                 type: object
+              resourceRefs:
+                description: |-
+                  ResourceRefs holds the IDs of the WX-ONE resources belonging to this cluster.
+                  The controller sets each field once after the resource has been created or adopted.
+                  The refs are the source of truth to re-adopt existing resources when the status
+                  is lost, e.g. after clusterctl move or a restore from backup.
+                properties:
+                  floatingIP:
+                    description: FloatingIP is the address of the floating IP used
+                      as control plane endpoint.
+                    type: string
+                  floatingIPID:
+                    description: FloatingIPID is the ID of the floating IP used as
+                      control plane endpoint.
+                    type: string
+                  networkID:
+                    description: NetworkID is the ID of the cluster network.
+                    type: string
+                  projectID:
+                    description: ProjectID is the ID of the WX-ONE project the cluster
+                      resources live in.
+                    type: string
+                  sshKeyID:
+                    description: SSHKeyID is the ID of the SSH key deployed to the
+                      cluster machines.
+                    type: string
+                  subnetID:
+                    description: SubnetID is the ID of the cluster subnet.
+                    type: string
+                type: object
               sshKey:
                 properties:
                   name:
