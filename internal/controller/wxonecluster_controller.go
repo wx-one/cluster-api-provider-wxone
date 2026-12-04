@@ -25,7 +25,9 @@ import (
 	"k8s.io/klog/v2"
 	"k8s.io/utils/ptr"
 	clusterv1 "sigs.k8s.io/cluster-api/api/v1beta1"
+	clusterctlv1 "sigs.k8s.io/cluster-api/cmd/clusterctl/api/v1alpha3"
 	"sigs.k8s.io/cluster-api/util"
+	"sigs.k8s.io/cluster-api/util/annotations"
 	"sigs.k8s.io/cluster-api/util/patch"
 	"sigs.k8s.io/cluster-api/util/predicates"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -51,6 +53,7 @@ type WXOneClusterReconciler struct {
 // +kubebuilder:rbac:groups=infrastructure.cluster.x-k8s.io,resources=wxoneclusters/finalizers,verbs=update
 // +kubebuilder:rbac:groups=cluster.x-k8s.io,resources=clusters;clusters/status,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=secrets;configmaps,verbs=get;list;watch
+// +kubebuilder:rbac:groups="",resources=secrets,verbs=patch
 
 // Reconcile is part of the main kubernetes reconciliation loop which aims to
 // move the current state of the cluster closer to the desired state.
@@ -86,6 +89,12 @@ func (r *WXOneClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	log = log.WithValues("Cluster", klog.KObj(cluster))
 	ctx = ctrl.LoggerInto(ctx, log)
 
+	// Never act on paused clusters, neither create nor delete (e.g. during clusterctl move).
+	if annotations.IsPaused(cluster, wxoneCluster) {
+		log.Info("Reconciliation is paused for this object")
+		return ctrl.Result{}, nil
+	}
+
 	// Handle deleted clusters
 	if !wxoneCluster.DeletionTimestamp.IsZero() {
 		return ctrl.Result{}, r.reconcileDelete(wxoneCluster, log, ctx)
@@ -109,12 +118,25 @@ func (r *WXOneClusterReconciler) reconcileNormal(wxoneCluster *infrav1.WXOneClus
 	var pass string
 
 	controllerutil.AddFinalizer(wxoneCluster, infrav1.ClusterFinalizer)
+
+	// Restore a lost status from the spec refs (e.g. after clusterctl move) and backfill
+	// the spec refs of existing clusters, before anything gets created.
+	if _, err := syncClusterResourceRefs(wxoneCluster); err != nil {
+		log.Error(err, "resource refs are inconsistent")
+		return err
+	}
+
 	log.Info("patch cluster")
 	if err := patchHelper.Patch(ctx, wxoneCluster); err != nil {
 		log.Error(err, "failed to patch WxoneCluster")
 		return err
 	}
 	log.Info("patched without errors")
+
+	if err := r.ensureCredentialsSecretMoveLabel(ctx, wxoneCluster); err != nil {
+		log.Error(err, "failed to label credentials secret for clusterctl move")
+		return err
+	}
 
 	if wxoneCluster.Spec.CredentialsSecretRef != nil {
 		var s corev1.Secret
@@ -144,6 +166,7 @@ func (r *WXOneClusterReconciler) reconcileNormal(wxoneCluster *infrav1.WXOneClus
 		}
 
 		wxoneCluster.Status.Project.ResourceID = defaultProject.GetDefaultProject.Msg.Id
+		clusterRefs(wxoneCluster).ProjectID = wxoneCluster.Status.Project.ResourceID
 	}
 
 	subnetInput := make([]*SubnetInput, len(wxoneCluster.Spec.Network.Subnets))
@@ -166,6 +189,8 @@ func (r *WXOneClusterReconciler) reconcileNormal(wxoneCluster *infrav1.WXOneClus
 
 		wxoneCluster.Status.Network.ResourceID = network.CreateNetwork.Msg.Id
 		wxoneCluster.Status.Network.SubnetReference.ResourceID = network.CreateNetwork.Msg.Subnets[0].Id
+		clusterRefs(wxoneCluster).NetworkID = wxoneCluster.Status.Network.ResourceID
+		clusterRefs(wxoneCluster).SubnetID = wxoneCluster.Status.Network.SubnetReference.ResourceID
 		log.Info("patch cluster")
 		if err := patchHelper.Patch(ctx, wxoneCluster); err != nil {
 			log.Error(err, "failed to patch WxoneCluster")
@@ -185,6 +210,8 @@ func (r *WXOneClusterReconciler) reconcileNormal(wxoneCluster *infrav1.WXOneClus
 
 		wxoneCluster.Status.FloatingIP.ResourceID = network.CreateFloatingIP.Msg.Id
 		wxoneCluster.Status.FloatingIP.IP = network.CreateFloatingIP.Msg.Ip
+		clusterRefs(wxoneCluster).FloatingIPID = wxoneCluster.Status.FloatingIP.ResourceID
+		clusterRefs(wxoneCluster).FloatingIP = wxoneCluster.Status.FloatingIP.IP
 		log.Info("patch cluster")
 		if err := patchHelper.Patch(ctx, wxoneCluster); err != nil {
 			log.Error(err, "failed to patch WxoneCluster")
@@ -203,6 +230,7 @@ func (r *WXOneClusterReconciler) reconcileNormal(wxoneCluster *infrav1.WXOneClus
 		}
 
 		wxoneCluster.Status.SSHKey.ResourceID = sshKey.CreateKey.Msg.Id
+		clusterRefs(wxoneCluster).SSHKeyID = wxoneCluster.Status.SSHKey.ResourceID
 		log.Info("patch cluster")
 		if err := patchHelper.Patch(ctx, wxoneCluster); err != nil {
 			log.Error(err, "failed to patch WxoneCluster")
@@ -257,6 +285,12 @@ func (r *WXOneClusterReconciler) reconcileDelete(wxoneCluster *infrav1.WXOneClus
 		return err
 	}
 
+	// Restore a lost status from the spec refs so that the resources are deleted and not leaked.
+	if _, err := syncClusterResourceRefs(wxoneCluster); err != nil {
+		log.Error(err, "resource refs are inconsistent")
+		return err
+	}
+
 	var host string
 	var user string
 	var pass string
@@ -292,6 +326,10 @@ func (r *WXOneClusterReconciler) reconcileDelete(wxoneCluster *infrav1.WXOneClus
 
 		wxoneCluster.Status.Network.SubnetReference.ResourceID = ""
 		wxoneCluster.Status.Network.ResourceID = ""
+		if wxoneCluster.Spec.ResourceRefs != nil {
+			wxoneCluster.Spec.ResourceRefs.SubnetID = ""
+			wxoneCluster.Spec.ResourceRefs.NetworkID = ""
+		}
 		log.Info("patch cluster")
 		if err := patchHelper.Patch(ctx, wxoneCluster); err != nil {
 			log.Error(err, "failed to patch WxoneCluster")
@@ -310,6 +348,11 @@ func (r *WXOneClusterReconciler) reconcileDelete(wxoneCluster *infrav1.WXOneClus
 		}
 
 		wxoneCluster.Status.FloatingIP.ResourceID = ""
+		wxoneCluster.Status.FloatingIP.IP = ""
+		if wxoneCluster.Spec.ResourceRefs != nil {
+			wxoneCluster.Spec.ResourceRefs.FloatingIPID = ""
+			wxoneCluster.Spec.ResourceRefs.FloatingIP = ""
+		}
 		log.Info("patch cluster")
 		if err := patchHelper.Patch(ctx, wxoneCluster); err != nil {
 			log.Error(err, "failed to patch WxoneCluster")
@@ -328,6 +371,9 @@ func (r *WXOneClusterReconciler) reconcileDelete(wxoneCluster *infrav1.WXOneClus
 		}
 
 		wxoneCluster.Status.SSHKey.ResourceID = ""
+		if wxoneCluster.Spec.ResourceRefs != nil {
+			wxoneCluster.Spec.ResourceRefs.SSHKeyID = ""
+		}
 		log.Info("patch cluster")
 		if err := patchHelper.Patch(ctx, wxoneCluster); err != nil {
 			log.Error(err, "failed to patch WxoneCluster")
@@ -367,4 +413,35 @@ func (r *WXOneClusterReconciler) SetupWithManager(ctx context.Context, mgr ctrl.
 		).
 		Named("wxonecluster").
 		Complete(r)
+}
+
+// clusterRefs returns the spec refs of a WXOneCluster, initialising them if necessary.
+func clusterRefs(c *infrav1.WXOneCluster) *infrav1.WXOneClusterResourceRefs {
+	if c.Spec.ResourceRefs == nil {
+		c.Spec.ResourceRefs = &infrav1.WXOneClusterResourceRefs{}
+	}
+	return c.Spec.ResourceRefs
+}
+
+// ensureCredentialsSecretMoveLabel labels the referenced credentials secret so that
+// clusterctl move takes it along. The secret has no owner reference and no cluster
+// name prefix, so it would otherwise be left behind on the source cluster.
+func (r *WXOneClusterReconciler) ensureCredentialsSecretMoveLabel(ctx context.Context, c *infrav1.WXOneCluster) error {
+	if c.Spec.CredentialsSecretRef == nil {
+		return nil
+	}
+	var s corev1.Secret
+	key := types.NamespacedName{Namespace: c.Namespace, Name: c.Spec.CredentialsSecretRef.Name}
+	if err := r.Client.Get(ctx, key, &s); err != nil {
+		return err
+	}
+	if _, ok := s.Labels[clusterctlv1.ClusterctlMoveLabel]; ok {
+		return nil
+	}
+	patchBase := client.MergeFrom(s.DeepCopy())
+	if s.Labels == nil {
+		s.Labels = map[string]string{}
+	}
+	s.Labels[clusterctlv1.ClusterctlMoveLabel] = ""
+	return r.Client.Patch(ctx, &s, patchBase)
 }

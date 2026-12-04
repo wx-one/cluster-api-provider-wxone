@@ -118,6 +118,12 @@ func (v *WXOneMachineCustomValidator) ValidateUpdate(ctx context.Context, oldObj
 
 	newMachineCopy.Spec.ProviderID = oldMachineCopy.Spec.ProviderID
 
+	// the floating IP attachment ref is set once by the controller; it may only be cleared while the object is deleted
+	if err := validateSetOnce("floatingIPAttachmentID", oldMachineCopy.Spec.FloatingIPAttachmentID, newMachineCopy.Spec.FloatingIPAttachmentID, !wxonemachine.DeletionTimestamp.IsZero()); err != nil {
+		return nil, err
+	}
+	newMachineCopy.Spec.FloatingIPAttachmentID = oldMachineCopy.Spec.FloatingIPAttachmentID
+
 	if !reflect.DeepEqual(newMachineCopy.Spec, oldMachineCopy.Spec) {
 		return nil, fmt.Errorf("modifications to spec are not allowed")
 	}

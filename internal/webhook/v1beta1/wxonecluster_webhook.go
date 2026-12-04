@@ -122,6 +122,12 @@ func (v *WXOneClusterCustomValidator) ValidateUpdate(ctx context.Context, oldObj
 
 	newClusterCopy.Spec.ControlPlaneEndpoint = oldClusterCopy.Spec.ControlPlaneEndpoint
 
+	// resource refs are set once by the controller; they may only be cleared while the object is deleted
+	if err := validateResourceRefsUpdate(oldClusterCopy.Spec.ResourceRefs, newClusterCopy.Spec.ResourceRefs, !wxonecluster.DeletionTimestamp.IsZero()); err != nil {
+		return nil, err
+	}
+	newClusterCopy.Spec.ResourceRefs = oldClusterCopy.Spec.ResourceRefs
+
 	if !reflect.DeepEqual(newClusterCopy.Spec, oldClusterCopy.Spec) {
 		return nil, fmt.Errorf("modifications to spec are not allowed")
 	}
@@ -140,4 +146,42 @@ func (v *WXOneClusterCustomValidator) ValidateDelete(ctx context.Context, obj ru
 	// TODO(user): fill in your validation logic upon object deletion.
 
 	return nil, nil
+}
+
+// validateSetOnce allows a ref to be set once (empty -> value), to stay unchanged, or to be
+// cleared while the object is being deleted. Any other change is rejected.
+func validateSetOnce(name, oldValue, newValue string, deleting bool) error {
+	switch {
+	case oldValue == newValue:
+		return nil
+	case oldValue == "":
+		return nil
+	case newValue == "" && deleting:
+		return nil
+	default:
+		return fmt.Errorf("spec.%s is set once and must not be changed (%q -> %q)", name, oldValue, newValue)
+	}
+}
+
+func validateResourceRefsUpdate(oldRefs, newRefs *infrastructurev1beta1.WXOneClusterResourceRefs, deleting bool) error {
+	if oldRefs == nil {
+		oldRefs = &infrastructurev1beta1.WXOneClusterResourceRefs{}
+	}
+	if newRefs == nil {
+		newRefs = &infrastructurev1beta1.WXOneClusterResourceRefs{}
+	}
+	checks := []struct{ name, o, n string }{
+		{"resourceRefs.projectID", oldRefs.ProjectID, newRefs.ProjectID},
+		{"resourceRefs.networkID", oldRefs.NetworkID, newRefs.NetworkID},
+		{"resourceRefs.subnetID", oldRefs.SubnetID, newRefs.SubnetID},
+		{"resourceRefs.floatingIPID", oldRefs.FloatingIPID, newRefs.FloatingIPID},
+		{"resourceRefs.floatingIP", oldRefs.FloatingIP, newRefs.FloatingIP},
+		{"resourceRefs.sshKeyID", oldRefs.SSHKeyID, newRefs.SSHKeyID},
+	}
+	for _, c := range checks {
+		if err := validateSetOnce(c.name, c.o, c.n, deleting); err != nil {
+			return err
+		}
+	}
+	return nil
 }

@@ -49,6 +49,36 @@ type WXOneClusterSpec struct {
 	// +optional
 	ControlPlaneEndpoint clusterv1.APIEndpoint `json:"controlPlaneEndpoint"`
 	CredentialsSecretRef *LocalSecretReference `json:"credentialsSecretRef,omitempty"`
+
+	// ResourceRefs holds the IDs of the WX-ONE resources belonging to this cluster.
+	// The controller sets each field once after the resource has been created or adopted.
+	// The refs are the source of truth to re-adopt existing resources when the status
+	// is lost, e.g. after clusterctl move or a restore from backup.
+	// +optional
+	ResourceRefs *WXOneClusterResourceRefs `json:"resourceRefs,omitempty"`
+}
+
+// WXOneClusterResourceRefs holds the IDs of the WX-ONE resources belonging to a cluster.
+// Each field is set once by the controller and must not be changed afterwards.
+type WXOneClusterResourceRefs struct {
+	// ProjectID is the ID of the WX-ONE project the cluster resources live in.
+	// +optional
+	ProjectID string `json:"projectID,omitempty"`
+	// NetworkID is the ID of the cluster network.
+	// +optional
+	NetworkID string `json:"networkID,omitempty"`
+	// SubnetID is the ID of the cluster subnet.
+	// +optional
+	SubnetID string `json:"subnetID,omitempty"`
+	// FloatingIPID is the ID of the floating IP used as control plane endpoint.
+	// +optional
+	FloatingIPID string `json:"floatingIPID,omitempty"`
+	// FloatingIP is the address of the floating IP used as control plane endpoint.
+	// +optional
+	FloatingIP string `json:"floatingIP,omitempty"`
+	// SSHKeyID is the ID of the SSH key deployed to the cluster machines.
+	// +optional
+	SSHKeyID string `json:"sshKeyID,omitempty"`
 }
 
 // WXOneClusterStatus defines the observed state of WXOneCluster.

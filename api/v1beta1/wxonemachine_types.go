@@ -41,6 +41,12 @@ type WXOneMachineSpec struct {
 	// ProviderID is the unique identifier as specified by the cloud provider.
 	// +optional
 	ProviderID *string `json:"providerID,omitempty"`
+
+	// FloatingIPAttachmentID is the ID of the floating IP attachment of a control plane machine.
+	// It is set once by the controller after the attachment has been created and is used to
+	// re-adopt the attachment when the status is lost, e.g. after clusterctl move.
+	// +optional
+	FloatingIPAttachmentID string `json:"floatingIPAttachmentID,omitempty"`
 }
 
 // WXOneMachineStatus defines the observed state of WXOneMachine.
